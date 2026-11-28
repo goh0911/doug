@@ -5,6 +5,7 @@ import { PROVIDER_KEY_MAP, handleImageTranslation } from './translate.js';
 import { getCachedTranslation } from './cache.js';
 import { fetchImageAsDataUrl } from './image.js';
 import { isAllowedImageUrl } from './utils/url-utils.js';
+import { parseImageDims, getImageDimsFromDataUrl, isTooSmallForPrefetch } from './utils/image-dims.js';
 
 let preloadQueue = [];         // 翻訳待ちURL配列
 let preloadProcessing = false; // 処理ループ実行中フラグ
@@ -172,6 +173,14 @@ async function processPreloadItem(url, settings) {
       imageData = await fetchImageAsDataUrl(url);
     }
 
+    // 縮小版（長辺が小さい画像）は読み取りが崩れ、その訳が原寸ページのキャッシュキーに入ってしまうので翻訳しない
+    const realDims = parseImageDims(imageData);
+    if (isTooSmallForPrefetch(realDims)) {
+      console.warn(`[Doug preload] 小さい画像のため先読みを見送り: ${shortUrl} (${realDims.width}x${realDims.height})`);
+      preloadProcessed++;
+      sendPreloadProgress('active');
+      return;
+    }
     const dims = getImageDimsFromDataUrl(imageData);
     await handleImageTranslation(imageData, url, dims, { prefetch: true });
   } catch (err) {
@@ -190,42 +199,4 @@ function sendPreloadProgress(state) {
     current: preloadProcessed,
     total: preloadTotal,
   }).catch(() => {});
-}
-
-// base64画像データからサイズを取得（Service Worker用）
-// PNG IHDR / JPEG SOF マーカーをバイナリ解析。失敗時はデフォルト値にフォールバック。
-function getImageDimsFromDataUrl(dataUrl) {
-  try {
-    const base64 = dataUrl.split(',')[1];
-    if (!base64) return { width: 1024, height: 1536 };
-    // 最初の4096 base64文字（≈3KB）のみデコード
-    const binStr = atob(base64.substring(0, 4096));
-    const bytes = new Uint8Array(binStr.length);
-    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-
-    // PNG: シグネチャ後の IHDR チャンクから幅・高さを読み取る
-    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes.length >= 24) {
-      const w = (bytes[16] << 24 | bytes[17] << 16 | bytes[18] << 8 | bytes[19]) >>> 0;
-      const h = (bytes[20] << 24 | bytes[21] << 16 | bytes[22] << 8 | bytes[23]) >>> 0;
-      if (w > 0 && h > 0) return { width: w, height: h };
-    }
-
-    // JPEG: SOF マーカー（FF C0〜FF CF、ただし C4/C8/CC を除く）を走査
-    if (bytes[0] === 0xFF && bytes[1] === 0xD8) {
-      let i = 2;
-      while (i + 8 < bytes.length) {
-        if (bytes[i] !== 0xFF) break;
-        const marker = bytes[i + 1];
-        const segLen = (bytes[i + 2] << 8) | bytes[i + 3];
-        if (segLen < 2) break; // 不正なセグメント長（無限ループ防止）
-        if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
-          const h = (bytes[i + 5] << 8) | bytes[i + 6];
-          const w = (bytes[i + 7] << 8) | bytes[i + 8];
-          if (w > 0 && h > 0) return { width: w, height: h };
-        }
-        i += 2 + segLen;
-      }
-    }
-  } catch { /* パース失敗時はデフォルト値にフォールバック */ }
-  return { width: 1024, height: 1536 };
 }

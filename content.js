@@ -504,10 +504,32 @@
     }
   }
 
+  // Marvel Comics アプリ（marvelcomicsapp.com）のビューアは <title> が常に "Viewer | Marvel Comics" で
+  // 作品名を含まない（実測 2026-11-28）。そのままだと URL fallback が "viewer" をシリーズにしてしまい、
+  // 全作品が 1 つのシリーズ・用語集に混ざる。作品名と号数は画面下部の info 領域にあるので、
+  // "Civil War: Unmasked (2026) #1" の形に組み立てて title として渡す。
+  // クラス名は CSS Modules のハッシュ付き（SJjxSG_infoTitle）なので、ハッシュ部を避けて末尾の名前で引く。
+  // 初期化時の検出はツールバー作成の直後に走り、React の描画前で info 領域がまだ無いことがある
+  // （ツールバーが "viewer" 固定になる）。ビューア（/viewer/）に限り最大 5 秒だけ待つ。
+  // 翻訳時の再検出では DOM が揃っているので待たずに返る。ビューア以外では待たない。
+  async function readMarvelViewerTitle() {
+    if (location.hostname !== 'www.marvelcomicsapp.com') return null;
+    const maxWaits = location.pathname.startsWith('/viewer/') ? 25 : 0;
+    for (let i = 0; ; i++) {
+      const name = document.querySelector('[class*="infoTitle"]')?.textContent?.trim();
+      if (name) {
+        const issue = document.querySelector('[class*="issueNumber"]')?.textContent?.trim();
+        return issue ? `${name} ${issue}` : name;
+      }
+      if (i >= maxWaits) return null;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+
   // v2 Phase 1: 現在ページの DETECT_SERIES をリクエストして seriesInfo / インジケーターを更新
   async function detectAndUpdateSeriesIndicator() {
     const payload = {
-      title: document.title,
+      title: (await readMarvelViewerTitle()) || document.title,
       url: location.href,
       h1: document.querySelector('h1')?.textContent?.trim() || null,
       ogTitle: document.querySelector('meta[property="og:title"]')?.content || null,
@@ -1035,6 +1057,23 @@
   // PerformanceObserverでコミック画像URLを増分収集
   const comicPageUrls = new Map(); // pathname → full URL
 
+  // 同じパスに縮小版 URL（?type=… など）と原寸 URL が両方見えるサイトがある。
+  // 先に見えた縮小版を先読みすると、読み取りが崩れた訳が原寸ページのキャッシュに入るため、
+  // パラメータ数が少ない方を残す（utils/image-variant.js のコピー。変更時は同期すること）
+  function queryParamCount(url) {
+    try {
+      return [...new URL(url).searchParams.keys()].length;
+    } catch {
+      const q = String(url).split('#')[0].split('?')[1];
+      return q ? q.split('&').filter(Boolean).length : 0;
+    }
+  }
+
+  function pickPreferredPageUrl(existing, candidate) {
+    if (!existing) return candidate;
+    return queryParamCount(candidate) < queryParamCount(existing) ? candidate : existing;
+  }
+
   const perfObserver = new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
       const url = entry.name;
@@ -1045,7 +1084,7 @@
       if (url.includes('/thumbnails/')) continue;
       let p;
       try { p = new URL(url).pathname; } catch { p = url.split('?')[0]; }
-      if (!comicPageUrls.has(p)) comicPageUrls.set(p, url);
+      comicPageUrls.set(p, pickPreferredPageUrl(comicPageUrls.get(p), url));
     }
   });
   perfObserver.observe({ type: 'resource', buffered: true });
@@ -2399,6 +2438,7 @@
       // 保存済み調整値があれば上書き適用
       const adj = adjustments[index];
       if (adj) {
+        overlay.dataset.userAdjusted = '1'; // 重なり解消の対象外にする
         if (adj.top != null)    overlay.style.top    = adj.top;
         if (adj.left != null)   overlay.style.left   = adj.left;
         if (adj.width != null)  overlay.style.width  = adj.width;
@@ -2484,6 +2524,7 @@
       };
       const onUp = () => {
         delete overlay.dataset.dragging;
+        overlay.dataset.userAdjusted = '1';
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
         if (onAdjusted) onAdjusted(index, {
@@ -2510,6 +2551,7 @@
       const onUp = () => {
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
+        overlay.dataset.userAdjusted = '1';
         requestAnimationFrame(() => fitAllOverlayText());
         if (onAdjusted) onAdjusted(index, {
           top: overlay.style.top, left: overlay.style.left,
@@ -2519,6 +2561,60 @@
       document.addEventListener('mousemove', onMove);
       document.addEventListener('mouseup', onUp);
     });
+  }
+
+  // separateRects — utils/overlay-separate.js と同一内容（IIFE制約のためコピー）
+  function separateRects(rects, bounds, opts = {}) {
+    const gap = opts.gap ?? 3;
+    const maxShift = opts.maxShift ?? Infinity;
+    const iterations = opts.iterations ?? 40;
+    const cur = rects.map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h }));
+
+    const clampRect = (i) => {
+      const o = rects[i];
+      if (o.fixed) return; // 手動で置いた位置は範囲外でも動かさない
+      const c = cur[i];
+      c.x = Math.min(Math.max(c.x, 0), Math.max(bounds.w - c.w, 0));
+      c.y = Math.min(Math.max(c.y, 0), Math.max(bounds.h - c.h, 0));
+      c.x = Math.min(Math.max(c.x, o.x - maxShift), o.x + maxShift);
+      c.y = Math.min(Math.max(c.y, o.y - maxShift), o.y + maxShift);
+    };
+
+    for (let iter = 0; iter < iterations; iter++) {
+      let moved = false;
+      for (let i = 0; i < cur.length; i++) {
+        for (let j = i + 1; j < cur.length; j++) {
+          if (rects[i].fixed && rects[j].fixed) continue;
+          const a = cur[i];
+          const b = cur[j];
+          const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) + gap;
+          const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) + gap;
+          if (ox <= 0 || oy <= 0) continue;
+
+          // 移動量が小さい軸で押し離す。中心が同じなら並びの早い方を左／上に置く
+          const horizontal = ox < oy;
+          const amount = horizontal ? ox : oy;
+          const aCenter = horizontal ? a.x + a.w / 2 : a.y + a.h / 2;
+          const bCenter = horizontal ? b.x + b.w / 2 : b.y + b.h / 2;
+          const sign = aCenter <= bCenter ? -1 : 1; // a が動く向き（b は逆向き）
+          const aShare = rects[i].fixed ? 0 : rects[j].fixed ? 1 : 0.5;
+          const bShare = 1 - aShare;
+          if (horizontal) {
+            a.x += sign * amount * aShare;
+            b.x -= sign * amount * bShare;
+          } else {
+            a.y += sign * amount * aShare;
+            b.y -= sign * amount * bShare;
+          }
+          clampRect(i);
+          clampRect(j);
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+
+    return cur.map((c, i) => ({ dx: c.x - rects[i].x, dy: c.y - rects[i].y }));
   }
 
   function fitAllOverlayText() {
@@ -2583,6 +2679,25 @@
         item.overlay.style.width = (targetW / cW * 100) + '%';
       }
     }
+
+    // フェーズ4: 描画された吹き出し（.mut-overlay-text の実矩形）同士の重なりを押し広げて解消する。
+    // 枠の計算値ではなく実矩形で見るのは、フェーズ3 の拡大と fit-content の中央寄せで見た目が枠とずれるため。
+    // 手動でドラッグ／リサイズした吹き出しは動かさず、元位置からの移動量には上限を設ける
+    const cRect = overlayContainer.getBoundingClientRect();
+    const rects = items.map(({ overlay, textEl }) => {
+      const r = textEl.getBoundingClientRect();
+      return {
+        x: r.left - cRect.left, y: r.top - cRect.top, w: r.width, h: r.height,
+        fixed: overlay.dataset.userAdjusted === '1',
+      };
+    });
+    const shifts = separateRects(rects, { w: cW, h: cH }, { maxShift: Math.max(cW, cH) * 0.12 });
+    items.forEach(({ overlay }, i) => {
+      const { dx, dy } = shifts[i];
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+      overlay.style.left = ((parseFloat(overlay.style.left) || 0) + dx / cW * 100) + '%';
+      overlay.style.top  = ((parseFloat(overlay.style.top)  || 0) + dy / cH * 100) + '%';
+    });
   }
 
   function observePosition(targetEl, capturedRect = null) {

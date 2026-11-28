@@ -15,6 +15,11 @@ describe('openaiReasoningParams', () => {
     expect(openaiReasoningParams('gpt-6.1-sol')).toEqual({ reasoning_effort: 'low' });
   });
 
+  it('6.2 系は何も足さない（既定でも reasoning がほぼ 0 で、low の効果が測れなかった）', () => {
+    expect(openaiReasoningParams('gpt-6.2-astra')).toEqual({});
+    expect(openaiReasoningParams('gpt-6.2-sol')).toEqual({});
+  });
+
   it('6.1 系以外（旧 gpt-5.6-* の保存値）は何も足さない', () => {
     expect(openaiReasoningParams('gpt-5.6-sol')).toEqual({});
     expect(openaiReasoningParams('gpt-5.6-terra')).toEqual({});

@@ -50,6 +50,9 @@ const COPIES = [
   ['transformBboxToFullPage', 'utils/panel-utils.js', 'content.js'],
   ['mergeTranslations', 'utils/panel-utils.js', 'content.js'],
   ['calcIou', 'utils/panel-utils.js', 'content.js'],
+  ['queryParamCount', 'utils/image-variant.js', 'content.js'],
+  ['pickPreferredPageUrl', 'utils/image-variant.js', 'content.js'],
+  ['separateRects', 'utils/overlay-separate.js', 'content.js'],
   ['sampleRecentPairs', 'utils/nano-extract.js', 'series.js'],
   ['katakanaRunCount', 'utils/nano-extract.js', 'series.js'],
 ];
